@@ -7,6 +7,7 @@
 
 Requires Python 3.10+, markdown-it-py, Pillow, Pygments, and the XeLaTeX
 packages used in tex/preamble.tex. Keep attachment/ beside the Markdown source.
+The first build creates an editable preamble if the output folder has none.
 """
 
 import argparse
@@ -130,7 +131,7 @@ def render_code(language, source):
     return "\\begin{mdcodeblock}\n" + body + "\\end{mdcodeblock}\n"
 
 
-# Link-card preview images are embedded directly in main.tex, so XeLaTeX works offline.
+# Link-card preview images are embedded in def.tex, so XeLaTeX works offline.
 
 
 _PREVIEW_CACHE = Path(tempfile.gettempdir()) / "ysyx-mdtex-thumbnail-cache-v1"
@@ -668,6 +669,19 @@ def compile_pdf(build, output):
     run_tex(["xdvipdfmx", "-q", "-o", str(build / "main.pdf"), str(build / "main.xdv")], output)
 
 
+
+def prepare_preamble(output):
+    """Seed the output style once, preferring the project's editable layout."""
+    target = output / "preamble.tex"
+    if target.is_file() and target.stat().st_size:
+        return
+    template = ROOT / "tex" / "preamble.tex"
+    if template.is_file() and template.stat().st_size:
+        shutil.copyfile(template, target)
+    else:
+        target.write_text(DEFAULT_PREAMBLE, encoding="utf-8", newline="\n")
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("source", type=Path, nargs="?", default=ROOT / "all.md")
@@ -678,9 +692,7 @@ def main():
     args = cli.parse_args()
     source_path, output = args.source.resolve(), args.out_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    template = ROOT / "tex" / "preamble.tex"
-    if output / "preamble.tex" != template:
-        shutil.copy2(template, output / "preamble.tex")
+    prepare_preamble(output)
     source = source_path.read_text(encoding="utf-8-sig")
     article = Article(parser(), source, normalize(source), source_path, output)
     existing = output / "main.tex"
@@ -712,6 +724,263 @@ def main():
         for line, target in sorted(article.unresolved):
             print(f"  {source_path.name}:{line}  {target}", file=sys.stderr)
     print(output / ("main.tex" if args.tex_only else "main.pdf"))
+
+
+# Initial layout for a portable copy containing only the scripts, note, and attachments.
+DEFAULT_PREAMBLE = r"""% XeLaTeX. The article class is selected by the main document.
+% Layout controls. Each block gap applies above and below the entire block.
+% Use pt, em, or a multiple of the current \baselineskip.
+\newcommand{\mdPointBefore}{.85\baselineskip}
+\newcommand{\mdPointAfter}{.35\baselineskip}
+\newcommand{\mdPointIndent}{1.5em}     % First line of prose under a Point
+\newcommand{\mdSubpointIndent}{\mdPointIndent}
+\newcommand{\mdCodeGap}{.70\baselineskip}
+\newcommand{\mdImageGap}{.70\baselineskip}
+\newcommand{\mdTableGap}{.75\baselineskip}
+\newcommand{\mdCitationGap}{.60\baselineskip}
+\newcommand{\mdQuoteGap}{.60\baselineskip}
+\newcommand{\mdAlertGap}{.70\baselineskip}
+\newcommand{\mdCardGap}{.70\baselineskip}
+\newcommand{\mdCaptionGap}{3pt}       % Between the object and its caption
+\newcommand{\mdCardHeight}{72bp}      % Includes padding and the 50bp thumbnail
+
+\usepackage{fontspec}
+\defaultfontfeatures{Ligatures=TeX}
+\usepackage[UTF8,scheme=plain,fontset=fandol]{ctex}
+\IfFontExistsTF{Consolas}{\setmonofont{Consolas}[Scale=MatchLowercase,Ligatures=NoCommon]}{}
+\IfFontExistsTF{SimSun}{%
+  \xeCJKsetup{AutoFallBack=true}
+  \setCJKfallbackfamilyfont{\CJKrmdefault}{SimSun}
+  \setCJKfallbackfamilyfont{\CJKsfdefault}{SimSun}
+  \setCJKfallbackfamilyfont{\CJKttdefault}{SimSun}
+}{}
+\usepackage[a4paper,top=2.5cm,bottom=2.5cm,left=2.4cm,right=2.4cm,headheight=15pt]{geometry}
+\usepackage{amsmath,amssymb,graphicx,array,longtable,tabularx,booktabs,ragged2e}
+\usepackage{enumitem,fancyhdr,needspace,xcolor,etoolbox}
+\usepackage[normalem]{ulem}
+\usepackage{fvextra}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins,breakable}
+\usepackage{newunicodechar}
+\usepackage[unicode]{hyperref}
+\usepackage{bookmark}
+
+% Palette and link treatment from the BOM reference.
+\definecolor{obsPurple}{HTML}{7A4FBF}
+\definecolor{obsPurpleBg}{HTML}{F6F1FD}
+\definecolor{linkBlue}{HTML}{1B5FA8}
+\definecolor{ruleGray}{HTML}{9AA0A6}
+\definecolor{codeBg}{HTML}{F0F0F0}
+\definecolor{mdInk}{HTML}{24292F}
+\definecolor{mdQuiet}{HTML}{59636E}
+\definecolor{mdBorder}{HTML}{D1D9E0}
+\definecolor{mdCodeBg}{HTML}{F6F8FA}
+\hypersetup{colorlinks=false,allbordercolors=obsPurple,pdfborder={0 0 0.8},
+  bookmarksdepth=4,bookmarksnumbered=true,pdfcreator={XeLaTeX}}
+\urlstyle{same}
+\DeclareRobustCommand{\weblink}[2]{\href{#1}{\textcolor{linkBlue}{\uline{#2}}}}
+\DeclareRobustCommand{\obsidianlink}[1]{\textcolor{obsPurple}{\uline{#1}}}
+\DeclareRobustCommand{\internallink}[2]{\hyperref[#1]{\obsidianlink{#2}}}
+
+% Layout and headings. Paragraph is the fifth heading level, displayed on its
+% own line. A Point keeps the separate counter and typography of the reference.
+\setcounter{tocdepth}{4}
+\setcounter{secnumdepth}{4}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.35em plus 0.08em minus 0.05em}
+\setlength{\emergencystretch}{2.5em}
+\raggedbottom
+\renewcommand{\contentsname}{目录}
+\makeatletter
+\renewcommand{\paragraph}{\@startsection{paragraph}{4}{\z@}%
+  {-1.4ex plus -.4ex minus -.2ex}{.6ex}{\normalfont\normalsize\bfseries}}
+\newcounter{point}
+\renewcommand{\thepoint}{P\arabic{point}}
+\newenvironment{mdprose}[1]{\par\setlength{\parindent}{#1}\@afterindenttrue}{\par}
+\newcommand{\point}[1]{%
+  \par\addvspace{\mdPointBefore}\Needspace{\dimexpr3\baselineskip+\mdPointAfter\relax}%
+  \refstepcounter{point}\noindent\textbf{\thepoint\hspace{.45em}#1}%
+  \par\nobreak\addvspace{\mdPointAfter}}
+\makeatother
+\pagestyle{fancy}
+\fancyhf{}
+\providecommand{\mdrunningtitle}{YSYX 学习笔记}
+\fancyhead[L]{\small\mdrunningtitle}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small\thepage}\renewcommand{\headrulewidth}{0pt}}
+
+% GitHub-style compact lists, with disc / ring / square for nested bullets.
+\setlist{nosep,topsep=0.3em,itemsep=0.12em,parsep=0.08em,leftmargin=1.65em,labelsep=0.55em}
+\setlist[itemize,1]{label=\textbullet}
+\setlist[itemize,2]{label=\(\circ\)}
+\setlist[itemize,3]{label=\(\scriptscriptstyle\blacksquare\)}
+\setlist[itemize,4]{label=\(\scriptscriptstyle\blacksquare\)}
+\setlist[enumerate,1]{label=\arabic*.}
+\setlist[enumerate,2]{label=\alph*.}
+\setlist[enumerate,3]{label=\roman*.}
+\newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+
+% Small inline tokens use the reference's light grey background. Commands
+% longer than a third of a line use ordinary text flow, including in tables.
+\newsavebox{\mdcodesample}
+\DeclareRobustCommand{\code}[1]{\begingroup
+  \ttfamily\small\sbox{\mdcodesample}{#1}%
+  \ifdim\wd\mdcodesample>.33\linewidth #1%
+  \else\setlength{\fboxsep}{1.3pt}\colorbox{codeBg}{\usebox{\mdcodesample}}\fi
+  \endgroup}
+\newtcolorbox{mdcodeblock}{enhanced,breakable,frame hidden,
+  colback=mdCodeBg,colupper=mdInk,arc=2pt,boxrule=0pt,boxsep=0pt,
+  left=7pt,right=7pt,top=5pt,bottom=5pt,before skip=\mdCodeGap,after skip=\mdCodeGap}
+
+% Each alert has a GitHub accent and a small line icon. Boxes repeat the
+% vertical rule across page breaks. A custom callout title is supplied as #2.
+\definecolor{alertNOTE}{HTML}{0969DA}
+\definecolor{alertTIP}{HTML}{1A7F37}
+\definecolor{alertIMPORTANT}{HTML}{8250DF}
+\definecolor{alertWARNING}{HTML}{9A6700}
+\definecolor{alertCAUTION}{HTML}{CF222E}
+\tikzset{mdicon/.style={x=0.75em,y=0.75em,line width=0.72pt,line cap=round,line join=round,baseline=-0.1em}}
+\newcommand{\mdiconNOTE}{\tikz[mdicon]{\draw (.5,.5) circle (.48);\draw (.5,.2)--(.5,.53);\fill (.5,.73) circle (.055);}}
+\newcommand{\mdiconTIP}{\tikz[mdicon]{\draw (.32,.26)..controls (.32,.45) and (.12,.42)..(.13,.66) arc (180:0:.37)..controls (.87,.43) and (.67,.44)..(.67,.26)--cycle;\draw (.36,.11)--(.63,.11);}}
+\newcommand{\mdiconIMPORTANT}{\tikz[mdicon]{\draw[rounded corners=.06em] (.06,.94)--(.94,.94)--(.94,.27)--(.39,.27)--(.13,.04)--(.13,.27)--(.06,.27)--cycle;\draw (.5,.78)--(.5,.58);\fill (.5,.43) circle (.045);}}
+\newcommand{\mdiconWARNING}{\tikz[mdicon]{\draw[rounded corners=.06em] (.5,.97)--(.98,.08)--(.02,.08)--cycle;\draw (.5,.67)--(.5,.43);\fill (.5,.26) circle (.045);}}
+\newcommand{\mdiconCAUTION}{\tikz[mdicon]{\draw (.3,.98)--(.7,.98)--(.98,.7)--(.98,.3)--(.7,.02)--(.3,.02)--(.02,.3)--(.02,.7)--cycle;\draw (.5,.78)--(.5,.46);\fill (.5,.26) circle (.05);}}
+\tcbset{mdstripe/.style={enhanced,breakable,sharp corners,frame hidden,boxrule=0pt,boxsep=0pt,
+  left=9pt,right=6pt,top=4pt,bottom=4pt}}
+\newtcolorbox{mdalert}[2]{mdstripe,colback=white,borderline west={2.5pt}{0pt}{alert#1},
+  before skip=\mdAlertGap,after skip=\mdAlertGap,
+  before upper={\textcolor{alert#1}{\csname mdicon#1\endcsname\enspace\sffamily\bfseries #2}\par\nobreak\smallskip}}
+\newtcolorbox{mdcitation}{mdstripe,colback=obsPurpleBg,borderline west={2.5pt}{0pt}{obsPurple},
+  before skip=\mdCitationGap,after skip=\mdCitationGap}
+\newtcolorbox{mdquote}{mdstripe,colback=white,colupper=mdQuiet,borderline west={3pt}{0pt}{mdBorder},
+  before skip=\mdQuoteGap,after skip=\mdQuoteGap}
+\newcommand{\mdcaptiontext}[2]{{\normalfont\footnotesize\sffamily\color{mdQuiet}#1~#2}}
+\newcommand{\mdrule}{\par\addvspace{.55em}\noindent{\color{ruleGray}\rule{\linewidth}{.4pt}}\par\addvspace{.35em}}
+
+% Keep the Markdown width even when a tall screenshot needs a second page.
+\newsavebox{\mdimagebox}
+\newdimen\mdfullheight
+\newdimen\mdscaledheight
+\newdimen\mdpanelheight
+\newdimen\mdcliptop
+\newdimen\mdclipbottom
+\newcommand{\mdlinkedimage}[3]{%
+  \par\addvspace{\mdImageGap}\begingroup\centering
+  \sbox{\mdimagebox}{\includegraphics[width=#2\linewidth]{#3}}%
+  \ifdim\ht\mdimagebox>\dimexpr\textheight-2\baselineskip-\mdCaptionGap\relax
+    \mdscaledheight=\ht\mdimagebox
+    \sbox{\mdimagebox}{\includegraphics{#3}}%
+    \mdfullheight=\ht\mdimagebox
+    \mdpanelheight=\mdfullheight
+    \loop\ifdim\mdscaledheight>\dimexpr\textheight-2\baselineskip-\mdCaptionGap\relax
+      \divide\mdpanelheight by 2\relax
+      \divide\mdscaledheight by 2\relax
+    \repeat
+    \mdcliptop=0pt\relax
+    \loop
+      \mdclipbottom=\dimexpr\mdfullheight-\mdcliptop-\mdpanelheight\relax
+      \ifdim\mdclipbottom<1sp\relax \mdclipbottom=0pt\relax\fi
+      \edef\mdcrop{\noexpand\includegraphics[trim={0pt \the\mdclipbottom\space 0pt \the\mdcliptop},
+        clip,width=#2\noexpand\linewidth]}%
+      \noindent\mdcardlink{#1}{\mdcrop{#3}}\par
+      \advance\mdcliptop by \mdpanelheight
+    \ifdim\mdclipbottom>1sp \smallskip\repeat
+  \else
+    \mdcardlink{#1}{\usebox{\mdimagebox}}%
+  \fi\par\nobreak\vskip\mdCaptionGap\relax
+  \noindent\refstepcounter{figure}\mdcaptiontext{Fig.}{\thefigure}\par
+  \endgroup\addvspace{\mdImageGap}}
+\newcommand{\mdimage}[2]{\mdlinkedimage{}{#1}{#2}}
+
+% Obsidian link preview. Both the thumbnail and the muted source link open the
+% destination. Text-only previews expand to the full width of the card.
+\newcommand{\mdcardlink}[2]{\ifstrempty{#1}{#2}{\href{#1}{#2}}}
+\newcommand{\mdthumbnail}[1]{%
+  \ifcsname cardpreview#1\endcsname\csname cardpreview#1\endcsname
+  \else\cardfallback\fi}
+\newcommand{\cardfallback}{%
+  \begin{tikzpicture}[x=1bp,y=1bp,line cap=round,line join=round]
+  \path[fill=mdCodeBg,draw=mdBorder,rounded corners=2bp] (0,0) rectangle (68,39);
+  \begin{scope}[shift={(34,19.5)},rotate=40,draw=mdQuiet,line width=1.1bp]
+    \draw[rounded corners=3bp] (-8,-3) rectangle (1,3);
+    \draw[rounded corners=3bp] (-1,-3) rectangle (8,3);
+  \end{scope}
+  \end{tikzpicture}}
+% Measure in the actual card font and column. A long excerpt keeps the
+% longest prefix that fits its line allowance, followed by an ellipsis.
+\ExplSyntaxOn
+\box_new:N \l_md_excerpt_box
+\int_new:N \l_md_low_int
+\int_new:N \l_md_high_int
+\int_new:N \l_md_mid_int
+\cs_new_protected:Npn \md_measure_excerpt:n #1
+  {
+    \vbox_set:Nn \l_md_excerpt_box
+      { \hsize=\linewidth \raggedright \parskip=0pt \noindent \strut #1\strut\par }
+  }
+\cs_new_protected:Npn \mdCardExcerpt #1#2
+  {
+    \par
+    \md_measure_excerpt:n {#2}
+    \dim_compare:nNnT { \box_ht:N \l_md_excerpt_box + \box_dp:N \l_md_excerpt_box }
+      > { #1\baselineskip + 1pt }
+      {
+        \int_zero:N \l_md_low_int
+        \int_set:Nn \l_md_high_int { \tl_count:n {#2} }
+        \int_while_do:nNnn { \l_md_low_int } < { \l_md_high_int }
+          {
+            \int_set:Nn \l_md_mid_int
+              { \int_div_truncate:nn { \l_md_low_int + \l_md_high_int + 1 } {2} }
+            \md_measure_excerpt:n { \tl_range:nnn {#2}{1}{\l_md_mid_int} \ldots }
+            \dim_compare:nNnTF { \box_ht:N \l_md_excerpt_box + \box_dp:N \l_md_excerpt_box }
+              > { #1\baselineskip + 1pt }
+              { \int_set:Nn \l_md_high_int { \l_md_mid_int - 1 } }
+              { \int_set_eq:NN \l_md_low_int \l_md_mid_int }
+          }
+        \md_measure_excerpt:n { \tl_range:nnn {#2}{1}{\l_md_low_int} \ldots }
+      }
+    \box_use_drop:N \l_md_excerpt_box
+  }
+\ExplSyntaxOff
+\newcommand{\mdcardtext}[4]{%
+  \setlength{\parskip}{0pt}%
+  {\sffamily\bfseries\color{mdInk}\mdCardExcerpt{1}{#2}}%
+  \ifstrempty{#3}{}{{\small\mdCardExcerpt{2}{#3}}}%
+  \ifstrempty{#4}{}{{\raggedright\footnotesize\sffamily\color{mdQuiet}%
+    \noindent\mdcardlink{#1}{#4}\par}}}
+\newcommand{\mdembed}[5]{%
+  \begin{tcolorbox}[enhanced,colback=white,colframe=mdBorder,boxrule=.55pt,arc=3pt,boxsep=0pt,
+    height=\mdCardHeight,valign=center,
+    left=8pt,right=8pt,top=5pt,bottom=5pt,before skip=\mdCardGap,after skip=\mdCardGap]
+  \ifstrempty{#5}{\mdcardtext{#1}{#2}{#3}{#4}}{%
+    \begin{minipage}[c]{.71\linewidth}\mdcardtext{#1}{#2}{#3}{#4}\end{minipage}\hfill
+    % XeTeX needs explicit link bounds for previews drawn by PDF literals.
+    \begin{minipage}[c]{.26\linewidth}\raggedleft\setlength{\XeTeXLinkMargin}{0pt}%
+      \mdcardlink{#1}{\XeTeXLinkBox{#5}}\end{minipage}}
+  \end{tcolorbox}}
+
+% A small set of status glyphs appears in the original note's lists and tables.
+% Explicit vector marks also preserve their meanings on systems without emoji.
+\DeclareRobustCommand{\mdstatus}[1]{\textcolor{#1}{\ensuremath{\bullet}}}
+\newunicodechar{🟢}{\mdstatus{alertTIP}}
+\newunicodechar{🔵}{\mdstatus{alertNOTE}}
+\newunicodechar{🟡}{\mdstatus{orange}}
+\newunicodechar{⚪}{\textcolor{mdQuiet}{\ensuremath{\circ}}}
+\newunicodechar{✅}{\textcolor{alertTIP}{\ensuremath{\checkmark}}}
+\newunicodechar{❌}{\textcolor{alertCAUTION}{\ensuremath{\times}}}
+\newunicodechar{⚠}{\textcolor{alertWARNING}{\mdiconWARNING}}
+\newunicodechar{️}{}% Emoji presentation selector
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\IfFontExistsTF{Segoe UI Symbol}{\newfontfamily\mdsymbols{Segoe UI Symbol}
+  \newunicodechar{👽}{{\mdsymbols\symbol{"1F47D}}}}{}
+\pdfstringdefDisableCommands{%
+  \def\code#1{#1}\def\weblink#1#2{#2}\def\internallink#1#2{#2}\def\obsidianlink#1{#1}%
+  \def\uline#1{#1}\def\sout#1{#1}%
+  \def\mdstatus#1{}\def\allowbreak{}}
+"""
 
 
 if __name__ == "__main__":
