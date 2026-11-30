@@ -3,6 +3,7 @@
     python convert.py                         # normalizes all.md in memory and builds tex/main.pdf
     python convert.py other.md --out-dir out
     python convert.py normalized.md --tex-only
+    python convert.py --no-card-images        # compact definitions, clickable link icons
 
 Requires Python 3.10+, markdown-it-py, Pillow, Pygments, and the XeLaTeX
 packages used in tex/preamble.tex. Keep attachment/ beside the Markdown source.
@@ -218,8 +219,19 @@ def preview_tex(image_url):
     """Return the TeX thumbnail or a small link icon. The caller provides the hyperlink."""
     if not image_url or not image_url.startswith(("https://", "http://")):
         return r"\cardfallback{}"
-    name = "cardpreview" + _preview_key(image_url)
-    return rf"\ifcsname {name}\endcsname\csname {name}\endcsname\else\cardfallback{{}}\fi"
+    return rf"\mdthumbnail{{{_preview_key(image_url)}}}"
+
+
+def card_excerpt(text, limit):
+    """Keep generated card arguments short; TeX fits the excerpt to its actual font and width."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    prefix = text[:limit].rstrip()
+    boundary = prefix.rfind(" ")
+    if boundary >= limit - 16 and not text[limit].isspace():
+        prefix = prefix[:boundary]
+    return prefix.rstrip(" .,;:") + "…"
 
 
 def table_cell_width(inline):
@@ -268,6 +280,7 @@ def render_table(table, render_cell):
         columns.append(rf">{{{alignment}\arraybackslash}}p{{{width}}}")
     lines = [
         r"\par\begingroup\small",
+        r"\setlength{\LTpre}{\mdTableGap}\setlength{\LTpost}{\mdTableGap}",
         r"\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.18}",
         r"\begin{longtable}{@{}" + "".join(columns) + r"@{}}",
         r"\toprule",
@@ -279,7 +292,10 @@ def render_table(table, render_cell):
         lines.append(" & ".join(cells) + r" \\[0pt]")
         if index == 0:
             # longtable repeats the labels on continuation pages.
-            lines.extend([r"\midrule", r"\endhead", r"\bottomrule", r"\endlastfoot"])
+            lines.extend([r"\midrule", r"\endhead", r"\bottomrule",
+                          r"\noalign{\vskip\mdCaptionGap}",
+                          rf"\multicolumn{{{count}}}{{c}}{{\mdcaptiontext{{Tab.}}{{\thetable}}}} \\",
+                          r"\endlastfoot"])
     lines.extend([r"\end{longtable}", r"\endgroup", ""])
     return "\n".join(lines)
 
@@ -292,6 +308,7 @@ TEX_CHARS = {
 BLOCK_ID = re.compile(r"(?:^|[ \t]+)\^([\w-]+)[ \t]*$")
 CITATION = re.compile(r"^>\s\*\*[^*]+\*\*(?:\([^)]+\))?:\s.+$")
 ALERT_LINE = re.compile(r"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][+-]?[ \t]*(.*)$", re.I)
+SUBPOINT = re.compile(r"^\*[^*]+\*:.+")
 BARE_URL = re.compile(r"""https?://[^\s<>"'）]+""")
 SECTIONS = ("part", "section", "subsection", "subsubsection", "paragraph", "point")
 ROOT = Path(__file__).resolve().parent
@@ -398,6 +415,13 @@ class Article:
         self.targets = defaultdict(list)
         self.heading_aliases = defaultdict(set)
         self.heading_anchors = {}
+        self.point_paragraphs = set()
+        in_point = False
+        for block in self.root.children:
+            if block.type == "heading":
+                in_point = block.tag == "h6"
+            elif in_point and block.type == "paragraph":
+                self.point_paragraphs.add(block.map[0])
         self.unresolved = set()
         self.card_images = []
         for node in self.root.walk():
@@ -537,14 +561,24 @@ class Article:
         fields = card_fields(body)
         url = fields.get("url", "")
         domain = urlsplit(url).netloc
-        args = [url_arg(url), escape(fields.get("title", ""), wrap=False),
-                escape(fields.get("description", "")), escape(domain), preview_tex(fields.get("image", ""))]
+        args = [url_arg(url), escape(card_excerpt(fields.get("title", ""), 110), wrap=True),
+                escape(card_excerpt(fields.get("description", ""), 220), wrap=True),
+                escape(domain), preview_tex(fields.get("image", ""))]
         return r"\mdembed" + "".join("{" + arg + "}" for arg in args) + "\n"
 
     def block(self, node):
         typ = node.type
         if typ == "paragraph":
-            return self.spans(node.children[0].children, node.map[0]) + "\n\n"
+            line = node.map[0]
+            inline = node.children[0]
+            prose = self.spans(inline.children, line)
+            # Apply first-line indentation only to body prose. Lists and
+            # special blocks retain their own indentation and margins.
+            subpoint = node.parent.type == "root" and SUBPOINT.match(inline.content)
+            if subpoint or line in self.point_paragraphs:
+                indent = r"\mdSubpointIndent" if subpoint else r"\mdPointIndent"
+                return rf"\begin{{mdprose}}{{{indent}}}" + "\n" + prose + "\n\\end{mdprose}\n\n"
+            return prose + "\n\n"
         if typ == "heading":
             line = node.map[0]
             title = BLOCK_ID.sub("", node.children[0].content)
@@ -577,7 +611,7 @@ class Article:
                     title_tex = self.inline_fragment(title or kind.capitalize(), line)
                     content = self.inline_fragment(rest, line + 1) + "\n\n" if rest else ""
                     return rf"\begin{{mdalert}}{{{kind.upper()}}}{{{title_tex}}}" + "\n" + content + self.blocks(others) + "\\end{mdalert}\n\n"
-            env = "mdcitation" if CITATION.match(self.lines[line]) else "quote"
+            env = "mdcitation" if CITATION.match(self.lines[line]) else "mdquote"
             return f"\\begin{{{env}}}\n{self.blocks(node.children)}\\end{{{env}}}\n\n"
         if typ == "hr":
             return "\\mdrule\n\n"
@@ -588,19 +622,23 @@ class Article:
     def blocks(self, nodes):
         return "".join(self.block(node) for node in nodes)
 
-    def render(self, existing_tex):
+    def render(self, previews):
         title = next((n.children[0].content for n in self.root.children if n.type == "heading"), self.source_path.stem)
-        head = "\n".join([
-            "% Generated by convert.py. Compile with XeLaTeX from this directory.",
+        definitions = "\n".join([
+            "% Generated by convert.py. Layout settings are in preamble.tex.",
             r"\documentclass[11pt,a4paper]{article}", r"\input{preamble.tex}",
-            code_style_tex(), preview_definitions(self.card_images, existing_tex),
+            code_style_tex(), previews,
             r"\hypersetup{pdftitle={" + escape(title) + "}}",
-            r"\renewcommand{\mdrunningtitle}{" + escape(title) + "}",
+            r"\renewcommand{\mdrunningtitle}{" + escape(title) + "}", "",
+        ])
+        head = "\n".join([
+            "% Generated by convert.py. Compile this file with XeLaTeX.",
+            r"\input{def.tex}",
             r"\begin{document}", r"\pagenumbering{roman}",
             r"{\LARGE\bfseries " + escape(title) + r"\par}\medskip",
             r"\tableofcontents", r"\clearpage", r"\pagenumbering{arabic}", "",
         ])
-        return head + self.blocks(self.root.children) + "\\end{document}\n"
+        return definitions, head + self.blocks(self.root.children) + "\\end{document}\n"
 
 
 def run_tex(command, cwd):
@@ -635,6 +673,8 @@ def main():
     cli.add_argument("source", type=Path, nargs="?", default=ROOT / "all.md")
     cli.add_argument("--out-dir", type=Path, default=ROOT / "tex")
     cli.add_argument("--tex-only", action="store_true", help="generate TeX without running XeLaTeX")
+    cli.add_argument("--no-card-images", action="store_true",
+                     help="omit thumbnail data and use a clickable link icon on every card")
     args = cli.parse_args()
     source_path, output = args.source.resolve(), args.out_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -644,14 +684,25 @@ def main():
     source = source_path.read_text(encoding="utf-8-sig")
     article = Article(parser(), source, normalize(source), source_path, output)
     existing = output / "main.tex"
-    latex = article.render(existing if existing.exists() else None)
+    defs = output / "def.tex"
+    # Older exports stored the previews in main.tex. Reuse them during migration.
+    previews = "" if args.no_card_images else preview_definitions(
+        article.card_images, defs if defs.is_file() else existing)
+    definitions, latex = article.render(previews)
     build = Path(tempfile.gettempdir()) / ("md-article-" + uuid.uuid4().hex)
     build.mkdir()
     try:
-        (build / "main.tex").write_text(latex, encoding="utf-8", newline="\n")
+        (build / "def.tex").write_text(definitions, encoding="utf-8", newline="\n")
         if not args.tex_only:
+            # Keep cwd at the output directory for relative graphics, while
+            # loading this build's definitions before replacing the previous set.
+            staged_def = (build / "def.tex").as_posix()
+            staged = latex.replace(r"\input{def.tex}", rf"\input{{\detokenize{{{staged_def}}}}}", 1)
+            (build / "main.tex").write_text(staged, encoding="utf-8", newline="\n")
             compile_pdf(build, output)
+        (build / "main.tex").write_text(latex, encoding="utf-8", newline="\n")
         shutil.copy2(build / "main.tex", existing)
+        shutil.copy2(build / "def.tex", defs)
         if not args.tex_only:
             shutil.copy2(build / "main.pdf", output / "main.pdf")
     finally:
